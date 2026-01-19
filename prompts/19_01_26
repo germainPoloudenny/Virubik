@@ -1,0 +1,289 @@
+fais moi un résumé court de la problématique
+
+Je peux le faire, mais de quelle “problématique” parles‑tu précisément ? Donne-moi le sujet ou le contexte à résumer.
+
+du code de ce repo
+
+
+
+Le repo est un notebook unique (cayleypy-demo.ipynb) qui illustre comment utiliser la librairie cayleypy pour construire des graphes de Cayley (groupes de permutations et matriciels), calculer des BFS/fonctions de croissance, et visualiser ces graphes (Rubik’s Cube 2x2x2, TopSpin, pancake, LRX, Heisenberg). En bref, la “problématique” adressée est l’exploration et l’analyse de structures de groupes via leurs graphes de Cayley.
+
+on voudrait utiliser ce code pour entraîner un LLM minimaliste à résoudre un Rubik's cube
+
+Compris. Le notebook actuel montre surtout comment construire le graphe de Cayley et explorer les distances, pas un pipeline d’apprentissage. Pour entraîner un LLM “minimaliste” à résoudre un Rubik’s Cube, il faut transformer ces graphes en données d’entraînement (séquences d’états → actions) et définir un objectif d’apprentissage.
+
+Voici une voie simple et réaliste avec ce code :
+
+Générer un dataset de trajectoires optimales (ou quasi‑optimales) avec cayleypy : pour un cube 2x2x2, on peut BFS depuis l’état résolu, récupérer pour chaque état un “move” qui réduit la distance (policy optimale).
+Encoder l’état du cube sous forme de tokens (positions/orientations) et encoder les coups comme vocabulaire d’actions.
+Apprendre une politique: modèle léger (n-gram, petit Transformer) qui prédit le prochain coup vers la solution.
+Évaluer via rollouts : partir d’états mélangés, appliquer la politique jusqu’à résolution, mesurer taux de succès / longueur.
+Questions rapides pour cadrer :
+
+Tu veux commencer par 2x2x2 (plus réaliste) ou 3x3x3 ?
+“LLM minimaliste” = quel budget (nombre de paramètres / type de modèle) ?
+Tu préfères supervision (données d’exemples) ou RL (récompense résolution) ?
+Si tu veux, je peux proposer un petit pipeline concret basé sur cayleypy pour générer les données et un entraînement minimal en PyTorch.
+
+la GRPO peut être utile après un modèle de base ?
+
+Oui, potentiellement — si par GRPO tu parles bien de Group Relative Policy Optimization, ça peut servir en phase 2 pour “polir” un modèle de base entraîné en supervision. L’idée : tu fais générer plusieurs solutions par état, tu compares via une récompense (résolu / distance réduite / longueur), puis tu updates la politique avec un signal relatif, sans modèle de récompense lourd.
+
+Mais son utilité dépend de :
+
+La définition d’une récompense fiable (ex. distance au but via BFS/heuristique).
+La capacité du modèle (trop petit → plafonne vite).
+Le coût (rollouts + évaluation).
+Tu veux dire GRPO au sens DeepSeek (groupe d’échantillons et avantage relatif), ou autre chose ? Et quel modèle de base as-tu en tête ?
+
+"rollouts" ?
+
+Un “rollout”, c’est simplement une simulation de trajectoire : tu pars d’un état (cube mélangé), le modèle propose un coup, tu l’appliques, puis il propose le suivant, etc., jusqu’à résolution ou limite de coups. On obtient une séquence d’états/actions et un score final (résolu ou non, longueur, distance restante). C’est utilisé pour évaluer un modèle et/ou calculer des récompenses en RL/GRPO.
+
+je veux une pipeline qui puisse marcher en toutes dimensions, en supervision puis en GRPO
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Edited
+rollout.py
+    top_k: int = 0,
+) -> Tuple[List[int], torch.Tensor, torch.Tensor, bool]:
+    ref_model=None,
+) -> Tuple[List[int], torch.Tensor, torch.Tensor, bool, torch.Tensor]:
+    state = start_state.clone()
+    logprobs = []
+    kl_terms = []
+
+        action, logprob = _sample_action(logits, temperature, top_k)
+        if ref_model is not None:
+            with torch.no_grad():
+                ref_logits = ref_model(state.unsqueeze(0))
+                ref_logprob = torch.log_softmax(ref_logits, dim=-1).gather(1, action.unsqueeze(0)).squeeze(0)
+            kl_terms.append(logprob - ref_logprob)
+        action_id = int(action.item())
+        if torch.equal(state, graph.central_state):
+            return actions, torch.stack(logprobs).sum(), state, True
+            kl_sum = torch.stack(kl_terms).sum() if kl_terms else torch.tensor(0.0)
+            return actions, torch.stack(logprobs).sum(), state, True, kl_sum
+
+    return actions, torch.stack(logprobs).sum(), state, False
+    kl_sum = torch.stack(kl_terms).sum() if kl_terms else torch.tensor(0.0)
+    return actions, torch.stack(logprobs).sum(), state, False, kl_sum
+
+
+
+
+Edited
+rollout.py
+                ref_logprob = torch.log_softmax(ref_logits, dim=-1).gather(1, action.unsqueeze(0)).squeeze(0)
+            kl_terms.append(logprob - ref_logprob)
+            kl_terms.append((logprob - ref_logprob).squeeze(0))
+        action_id = int(action.item())
+        if torch.equal(state, graph.central_state):
+            kl_sum = torch.stack(kl_terms).sum() if kl_terms else torch.tensor(0.0)
+            kl_sum = torch.stack(kl_terms).sum() if kl_terms else torch.tensor(0.0, device=logprob.device)
+            return actions, torch.stack(logprobs).sum(), state, True, kl_sum
+
+    kl_sum = torch.stack(kl_terms).sum() if kl_terms else torch.tensor(0.0)
+    kl_sum = torch.stack(kl_terms).sum() if kl_terms else torch.tensor(0.0, device=logprob.device)
+    return actions, torch.stack(logprobs).sum(), state, False, kl_sum
+
+
+
+
+
+
+
+
+Edited
+utils.py
+    encoded = graph.encode_states(state.unsqueeze(0))
+    return int(encoded[0].item())
+    hashed = graph.hasher.make_hashes(encoded)
+    return int(hashed[0].item())
+
+
+
+
+Edited
+dataset.py
+    }
+    return np.asarray(states_out, dtype=np.int16), np.asarray(actions_out, dtype=np.int16), distance_lookup
+    return np.asarray(states_out, dtype=np.int32), np.asarray(actions_out, dtype=np.int32), distance_lookup
+
+
+    return np.asarray(states_out, dtype=np.int16), np.asarray(actions_out, dtype=np.int16)
+    return np.asarray(states_out, dtype=np.int32), np.asarray(actions_out, dtype=np.int32)
+
+J’ai ajouté une pipeline minimaliste (supervision → GRPO) basée sur cayleypy qui reste agnostique aux dimensions via Puzzles.rubik_cube(cube_size, metric).
+
+Changes
+
+graph_factory.py centralise la creation du graphe et la gestion des actions/inverses.
+dataset.py + generate_dataset.py generent des labels BFS (petites tailles) ou scramble (toutes tailles) avec option distance lookup.
+model.py + train_supervised.py ajoutent un petit policy model (Transformer leger) et le training supervise.
+rollout.py + train_grpo.py implementent les rollouts et le GRPO (reward distance si dispo, sinon oracle de scramble).
+eval_policy.py sert de sanity-check rapide.
+PIPELINE.md documente l’usage.
+Tests
+
+rubik_test.npz
+python -m virubik_pipeline.train_supervised --data /tmp/rubik_test.npz --epochs 1 --batch-size 2 --out-dir /tmp/rubik_run
+python -m virubik_pipeline.train_grpo --init-checkpoint /tmp/rubik_run/model.pt --cube-size 2 --metric QTM --steps 1 --batch-size 1 --group-size 1 --scramble-min-depth 1 --scramble-max-depth 1 --max-steps 1 --out-dir /tmp/rubik_grpo
+Note: un BFS max-depth 2 a depasse le timeout de 10s; il devrait passer avec un timeout plus long.
+Si tu veux aller plus loin, je propose :
+
+Generer un dataset BFS plus profond pour 2x2x2 (ex. max-depth 7) afin d’avoir des labels optimaux.
+Ajuster la taille du modele et lancer un pretraining plus long.
+Lancer GRPO avec distance_lookup (2x2x2) ou avec reward oracle (3x3x3+), puis evaluer avec eval_policy.py.
+3 files changed
++16
+-6
+Undo
+
+Review
+dataset.py
++2
+-2
+rollout.py
++12
+-3
+utils.py
++2
+-1
+propose une liste de tests unitaires, et explique chaque test
+
+Voici une proposition de tests unitaires (pytest), avec explication de chaque test et ce qu’il valide.
+
+Graphe & actions
+
+test_graph_factory_builds_rubik_graph: construit un graphe via build_graph(cube_size=2, metric="QTM") et vérifie que central_state existe, que le nombre de générateurs est > 0. Valide l’accès aux puzzles multi‑dimensions. (graph_factory.py)
+test_action_names_fallback: sur un graphe sans generator_names, vérifie que action_names() retourne g0..gN. Evite les erreurs d’affichage ou d’indexation. (graph_factory.py)
+test_action_inverse_map: vérifie que la map d’inversion est de même taille que les générateurs et que inv[inv[i]] == i. Garantit la cohérence des scrambles/inverses. (graph_factory.py)
+Dataset
+
+test_generate_scramble_produces_valid_inverse: génère un scramble d’une profondeur fixée, applique la séquence inverse, vérifie retour à central_state. Valide la logique de generate_scramble. (dataset.py)
+test_generate_scramble_dataset_shapes: vérifie que states.shape[0] == actions.shape[0] et que states.shape[1] == len(central_state). Garantit un dataset cohérent. (dataset.py)
+test_bfs_dataset_labels_reduce_distance: pour un petit graphe (ex. cube 2x2x2 avec max_depth=1), pour chaque (state, action) du dataset BFS, le successeur est à distance d-1. Valide le label “optimal step”. (dataset.py)
+test_save_dataset_writes_meta: sauvegarde un dataset minimal et vérifie présence des fichiers .npz, .json, et que le JSON contient action_names, vocab_size, state_len. Evite les corruptions de méta. (dataset.py)
+Modèle
+
+test_model_forward_shape: crée un StatePolicy avec un petit vocabulaire, passe un batch de states, vérifie logits.shape == (batch, action_size). Valide la compatibilité I/O du modèle. (model.py)
+test_model_save_load_roundtrip: sauvegarde puis recharge un modèle et compare les paramètres (ou un forward identique). Garantit la sérialisation. (model.py)
+Rollouts & récompense
+
+test_rollout_reaches_solved_on_zero_depth: start_state = central_state, rollout max_steps=0 et vérifie solved=True (ou actions vides). Valide l’early exit. (rollout.py)
+test_reward_from_oracle_prefix: si actions suivent exactement le préfixe oracle, reward doit être 1.0 (ou proche). Si divergence au premier move, reward proche de 0. Valide la fonction de reward oracle. (rollout.py)
+test_reward_from_distance_decreases: construit distance_lookup minimal et vérifie que la récompense augmente quand la distance diminue. Valide la logique dense. (rollout.py)
+test_rollout_with_ref_model_kl: utilise un modèle stub (logits fixes), active ref_model, vérifie que kl_sum est un scalaire et ne plante pas. Assure la compatibilité GRPO. (rollout.py)
+Scripts (smoke tests)
+
+test_generate_dataset_cli_smoke: exécute generate_dataset sur un petit cas (max_depth=1) et vérifie les fichiers de sortie. Assure que les arguments CLI fonctionnent. (generate_dataset.py)
+test_train_supervised_smoke: charge un dataset minimal, lance 1 epoch, vérifie qu’un checkpoint est produit. Valide le pipeline de training. (train_supervised.py)
+test_train_grpo_smoke: lance GRPO avec steps=1, batch_size=1, group_size=1 sur un petit cube et vérifie que le modèle est écrit. Assure la boucle GRPO. (train_grpo.py)
+Si tu veux, je peux t’écrire ces tests dans un tests/ avec pytest et des fixtures minimales.
+
+donne commande pour tester la pipeline
+
+Voici des commandes simples pour tester toute la pipeline de bout en bout :
+
+Générer un petit dataset BFS (rapide)
+cube2_bfs.npz
+
+Entraîner un modèle supervise (1 epoch)
+python -m virubik_pipeline.train_supervised --data data/cube2_bfs.npz --epochs 1 --batch-size 32 --out-dir runs/base
+
+Lancer GRPO (1 step minimal)
+python -m virubik_pipeline.train_grpo --init-checkpoint runs/base/model.pt --cube-size 2 --metric QTM --steps 1 --batch-size 1 --group-size 1 --scramble-min-depth 1 --scramble-max-depth 1 --max-steps 1 --out-dir runs/grpo
+
+Évaluer rapidement
+model.pt --cube-size 2 --metric QTM --num-episodes 10
+
+Si tu veux un run “réaliste” (plus long), dis-moi tes contraintes CPU/GPU.
+
+python -m virubik_pipeline.generate_dataset --mode bfs --cube-size 2 --metric QTM --max-depth 1 --out data/cube2_bfs.npz
+(base) gpoloudenny@lml-Precision-7920-Tower:~/Projects/Virubik$ python -m virubik_pipeline.train_supervised --data data/cube2_bfs.npz --epochs 1 --batch-size 32 --out-dir runs/base
+
+why ça s'arrête directement ?
+
+
+Ça s’arrête “directement” parce que :
+
+le dataset est minuscule (states (12, 24) pour max-depth 1), donc 1 epoch passe en quelques millisecondes ;
+le script ne logge rien, donc il finit sans afficher.
+Tout s’est bien exécuté : model.pt et history.json sont créés.
+
+Si tu veux voir une progression visible, augmente la taille du dataset et/ou les epochs, par ex. :
+cube2_bfs.npz
+python -m virubik_pipeline.train_supervised --data data/cube2_bfs.npz --epochs 10 --batch-size 256 --out-dir runs/base
+
+Tu veux que j’ajoute un log par epoch/batch dans train_supervised.py ?
+
+tu peux lire data/cube2_bfs.npz ?
+
+
+Oui. Voilà ce qu’il contient :
+
+states shape (12, 24)
+actions shape (12,)
+states dtype int32
+actions dtype int32
+states sample :
+[[0 0 0 0 2 2 1 1 3 3 2 2 4 4 3 3 1 1 4 4 5 5 5 5]
+ [0 3 0 3 1 0 1 0 2 2 2 2 5 3 5 3 4 4 4 4 5 1 5 1]
+ [1 0 1 0 5 1 5 1 2 2 2 2 3 0 3 0 4 4 4 4 3 5 3 5]]
+actions sample : [10 4 7 11 6 9 2 5 8 1]
+Si tu veux, je peux te sortir un résumé plus complet (distribution des actions, unicité des states, etc.).
+
+comment est encodé dans ce projet l'état d'un rubik's cube mélangé ?
+
+
+
+
+
+
+Dans ce projet, l’état d’un cube mélangé est encodé comme un vecteur plat de stickers :
+
+Représentation “décodée” (celle qu’on utilise pour le modèle) : une liste de longueur 6 * N^2 où chaque entrée est un id de couleur (0..5).
+Exemple 2x2x2 (état résolu) : [0 0 0 0, 1 1 1 1, 2 2 2 2, 3 3 3 3, 4 4 4 4, 5 5 5 5].
+C’est exactement ce qu’on stocke dans states dans le dataset. (dataset.py)
+
+Mouvements = permutations d’indices : chaque move est défini comme une permutation des positions de stickers (indices 0..23 pour 2x2, 0..53 pour 3x3). Ces permutations sont dans cube.py (ex. CUBE222_MOVES, CUBE333_MOVES). Un mélange = appliquer ces permutations au vecteur de base.
+
+Encodage interne pour BFS/hash : cayleypy convertit ce vecteur en un ou plusieurs int64 via graph.encode_states(...) + hasher, pour accélérer la recherche. Cette forme n’est pas celle utilisée par le modèle.
+
+Si tu veux, je peux te sortir la table exacte “index → face/sticker” pour savoir quel index correspond à quel sticker dans cayleypy.
