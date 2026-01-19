@@ -1,0 +1,38 @@
+{
+  "action_inverse": [
+    1,
+    0,
+    3,
+    2,
+    5,
+    4,
+    7,
+    6,
+    9,
+    8,
+    11,
+    10
+  ],
+  "action_names": [
+    "f0",
+    "f0'",
+    "f1",
+    "f1'",
+    "r0",
+    "r0'",
+    "r1",
+    "r1'",
+    "d0",
+    "d0'",
+    "d1",
+    "d1'"
+  ],
+  "cube_size": 2,
+  "graph_name": null,
+  "labeling": "bfs",
+  "max_depth": 1,
+  "metric": "QTM",
+  "puzzle": "rubik_cube",
+  "state_len": 24,
+  "vocab_size": 6
+}
